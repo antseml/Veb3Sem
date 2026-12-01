@@ -120,8 +120,7 @@ function drawGraph() {
   var height = canvas.height;
   var centerX = width / 2;
   var centerY = height / 2;
-  // При любом R в Canvas помещаются все допустимые X и Y.
-  var scale = (Math.min(width, height) / 2 - 18) / 5;
+  var scale = (width / 2 - 30) / r;
 
   ctx.clearRect(0, 0, width, height);
   ctx.fillStyle = "#4a90d9";
