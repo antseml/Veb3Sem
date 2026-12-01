@@ -76,9 +76,7 @@ public final class Main {
                         OffsetDateTime.now().format(TIME_FORMAT), executionTimeNs));
             }
 
-            synchronized (HISTORY) {
-                HISTORY.addAll(results);
-            }
+            HISTORY.addAll(results);
             sendJson(200, "OK", successJson(results.get(0)));
         } catch (IllegalArgumentException exception) {
             sendJson(400, "Bad Request", errorJson(exception.getMessage()));
@@ -182,13 +180,11 @@ public final class Main {
     }
 
     private static void appendHistory(StringBuilder json) {
-        synchronized (HISTORY) {
-            for (int i = 0; i < HISTORY.size(); i++) {
-                if (i > 0) {
-                    json.append(',');
-                }
-                json.append(HISTORY.get(i).toJson());
+        for (int i = 0; i < HISTORY.size(); i++) {
+            if (i > 0) {
+                json.append(',');
             }
+            json.append(HISTORY.get(i).toJson());
         }
     }
 
