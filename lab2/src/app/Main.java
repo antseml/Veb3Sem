@@ -4,12 +4,14 @@ import com.fastcgi.FCGIInterface;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.math.BigDecimal;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -17,7 +19,11 @@ import java.util.Properties;
 public final class Main {
     private static final List<Result> HISTORY = new ArrayList<Result>();
     private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ISO_OFFSET_DATE_TIME;
-    private static final double EPSILON = 1e-9;
+    private static final BigDecimal X_LIMIT = BigDecimal.valueOf(3);
+    private static final BigDecimal[] ALLOWED_R = {
+        BigDecimal.ONE, new BigDecimal("1.5"), BigDecimal.valueOf(2),
+        new BigDecimal("2.5"), BigDecimal.valueOf(3)
+    };
 
     private Main() {
     }
@@ -43,32 +49,37 @@ public final class Main {
                 return;
             }
 
-            Map<String, String> params = parseQuery(query);
+            Map<String, List<String>> params = parseQuery(query);
             if (params.containsKey("history")) {
                 sendJson(200, "OK", historyJson());
                 return;
             }
 
-            double x = requiredNumber(params, "x", "X");
-            double y = requiredNumber(params, "y", "Y");
-            double r = requiredNumber(params, "r", "R");
-            validateValues(x, y, r);
+            String rawX = lastValue(params, "x", "X");
+            String rawR = lastValue(params, "r", "R");
+            BigDecimal x = requiredNumber(rawX, "X");
+            BigDecimal r = requiredNumber(rawR, "R");
+            Map<Integer, String> selectedY = readSelectedY(params.get("y"));
 
-            boolean hit = AreaChecker.isHit(x, y, r);
-            long executionTimeNs = System.nanoTime() - startedAt;
-            Result result = new Result(
-                    x,
-                    y,
-                    r,
-                    hit,
-                    OffsetDateTime.now().format(TIME_FORMAT),
-                    executionTimeNs
-            );
+            if (x.abs().compareTo(X_LIMIT) > 0) {
+                throw new IllegalArgumentException("X должен находиться в диапазоне [-3; 3].");
+            }
+            if (!isAllowedR(r)) {
+                throw new IllegalArgumentException("R должен быть одним из значений 1, 1.5, 2, 2.5, 3.");
+            }
+
+            List<Result> results = new ArrayList<>();
+            for (Map.Entry<Integer, String> entry : selectedY.entrySet()) {
+                boolean hit = AreaChecker.isHit(x, BigDecimal.valueOf(entry.getKey()), r);
+                long executionTimeNs = System.nanoTime() - startedAt;
+                results.add(new Result(rawX, entry.getValue(), rawR, hit,
+                        OffsetDateTime.now().format(TIME_FORMAT), executionTimeNs));
+            }
 
             synchronized (HISTORY) {
-                HISTORY.add(result);
+                HISTORY.addAll(results);
             }
-            sendJson(200, "OK", successJson(result));
+            sendJson(200, "OK", successJson(results.get(0)));
         } catch (IllegalArgumentException exception) {
             sendJson(400, "Bad Request", errorJson(exception.getMessage()));
         } catch (Exception exception) {
@@ -78,8 +89,8 @@ public final class Main {
         }
     }
 
-    private static Map<String, String> parseQuery(String query) {
-        Map<String, String> params = new HashMap<String, String>();
+    private static Map<String, List<String>> parseQuery(String query) {
+        Map<String, List<String>> params = new HashMap<String, List<String>>();
         if (query == null || query.trim().isEmpty()) {
             return params;
         }
@@ -95,7 +106,7 @@ public final class Main {
             try {
                 String key = URLDecoder.decode(rawKey, "UTF-8");
                 String value = URLDecoder.decode(rawValue, "UTF-8");
-                params.put(key, value);
+                params.computeIfAbsent(key, ignored -> new ArrayList<>()).add(value);
             } catch (Exception exception) {
                 throw new IllegalArgumentException("Некорректная строка запроса.");
             }
@@ -103,53 +114,49 @@ public final class Main {
         return params;
     }
 
-    private static double requiredNumber(
-            Map<String, String> params,
-            String key,
-            String displayName
-    ) {
-        String raw = params.get(key);
-        if (raw == null || raw.trim().isEmpty()) {
-            throw new IllegalArgumentException(
-                    "Параметр " + displayName + " обязателен."
-            );
+    private static String lastValue(Map<String, List<String>> params, String key, String name) {
+        List<String> values = params.get(key);
+        if (values == null) {
+            throw new IllegalArgumentException("Параметр " + name + " обязателен.");
         }
+        return values.get(values.size() - 1);
+    }
 
+    private static BigDecimal requiredNumber(String raw, String name) {
         try {
-            double value = Double.parseDouble(raw.trim().replace(',', '.'));
-            if (!Double.isFinite(value)) {
+            BigDecimal value = new BigDecimal(raw.trim().replace(',', '.'));
+            if (Math.abs((long) value.scale()) > 8192) {
                 throw new NumberFormatException();
             }
             return value;
         } catch (NumberFormatException exception) {
-            throw new IllegalArgumentException(
-                    "Параметр " + displayName + " должен быть числом."
-            );
+            throw new IllegalArgumentException("Параметр " + name + " должен быть числом.");
         }
     }
 
-    private static void validateValues(double x, double y, double r) {
-        if (x < -3.0 || x > 3.0) {
-            throw new IllegalArgumentException(
-                    "X должен находиться в диапазоне [-3; 3]."
-            );
+    private static Map<Integer, String> readSelectedY(List<String> values) {
+        if (values == null) {
+            throw new IllegalArgumentException("Выберите хотя бы одно значение Y.");
         }
-        if (Math.abs(y - Math.rint(y)) > EPSILON || y < -3.0 || y > 5.0) {
-            throw new IllegalArgumentException(
-                    "Y должен быть одним из значений -3, -2, -1, 0, 1, 2, 3, 4, 5."
-            );
+
+        Map<Integer, String> selected = new LinkedHashMap<>();
+        for (String raw : values) {
+            try {
+                int y = requiredNumber(raw, "Y").intValueExact();
+                if (y < -3 || y > 5) {
+                    throw new ArithmeticException();
+                }
+                selected.putIfAbsent(y, raw);
+            } catch (ArithmeticException exception) {
+                throw new IllegalArgumentException("Y должен быть целым числом от -3 до 5.");
+            }
         }
-        if (!isAllowedR(r)) {
-            throw new IllegalArgumentException(
-                    "R должен быть одним из значений 1, 1.5, 2, 2.5, 3."
-            );
-        }
+        return selected;
     }
 
-    private static boolean isAllowedR(double r) {
-        double[] allowed = {1.0, 1.5, 2.0, 2.5, 3.0};
-        for (double value : allowed) {
-            if (Math.abs(r - value) <= EPSILON) {
+    private static boolean isAllowedR(BigDecimal r) {
+        for (BigDecimal allowed : ALLOWED_R) {
+            if (r.compareTo(allowed) == 0) {
                 return true;
             }
         }
@@ -244,17 +251,17 @@ public final class Main {
     }
 
     private static final class Result {
-        private final double x;
-        private final double y;
-        private final double r;
+        private final String x;
+        private final String y;
+        private final String r;
         private final boolean hit;
         private final String serverTime;
         private final long executionTimeNs;
 
         private Result(
-                double x,
-                double y,
-                double r,
+                String x,
+                String y,
+                String r,
                 boolean hit,
                 String serverTime,
                 long executionTimeNs
@@ -268,9 +275,9 @@ public final class Main {
         }
 
         private String toJson() {
-            return "{\"x\":" + x
-                    + ",\"y\":" + y
-                    + ",\"r\":" + r
+            return "{\"x\":" + jsonString(x)
+                    + ",\"y\":" + jsonString(y)
+                    + ",\"r\":" + jsonString(r)
                     + ",\"hit\":" + hit
                     + ",\"serverTime\":" + jsonString(serverTime)
                     + ",\"executionTimeNs\":" + executionTimeNs

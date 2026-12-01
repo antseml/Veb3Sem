@@ -17,26 +17,29 @@ var resultsBody = document.getElementById("resultsBody");
 var canvas = document.getElementById("canvasBox");
 var ctx = canvas.getContext("2d");
 var historyEntries = [];
+var requestPending = false;
 
-function parseNumber(str) {
-  if (str === null) return null;
-  str = str.trim().replace(",", ".");
-  if (str === "") return null;
-  if (!/^-?\d+(\.\d+)?$/.test(str)) return null;
-  var value = Number(str);
-  return isFinite(value) ? value : null;
+function parseDecimal(raw) {
+  var normalized = raw.trim().replace(",", ".");
+  if (!/^-?\d+(\.\d+)?$/.test(normalized)) return null;
+
+  var parts = normalized.split(".");
+  var coefficient = BigInt(parts.join(""));
+  var limit = 3n * 10n ** BigInt(parts[1] ? parts[1].length : 0);
+  return { raw: raw, inRange: coefficient >= -limit && coefficient <= limit };
 }
 
 function selectedY() {
-  for (var i = 0; i < yCheckboxes.length; i++) {
-    if (yCheckboxes[i].checked) return yCheckboxes[i].value;
-  }
-  return null;
+  return yCheckboxes.filter(function (checkbox) {
+    return checkbox.checked;
+  }).map(function (checkbox) {
+    return checkbox.value;
+  });
 }
 
 function validateX() {
   var raw = xInput.value;
-  var value = parseNumber(raw);
+  var value = parseDecimal(raw);
 
   if (raw.trim() === "") {
     xInput.classList.remove("invalid");
@@ -48,7 +51,7 @@ function validateX() {
     xError.textContent = "Допустимо только число (например: -1.5)";
     return null;
   }
-  if (value < -3 || value > 3) {
+  if (!value.inRange) {
     xInput.classList.add("invalid");
     xError.textContent = "X должен быть в диапазоне от -3 до 3";
     return null;
@@ -56,25 +59,25 @@ function validateX() {
 
   xInput.classList.remove("invalid");
   xError.textContent = "";
-  return value;
+  return value.raw;
 }
 
 function validateY() {
   var value = selectedY();
-  if (value === null) {
+  if (value.length === 0) {
     yCheckboxesBox.classList.add("invalid");
-    yError.textContent = "Выберите одно значение Y";
-    return null;
+    yError.textContent = "Выберите хотя бы одно значение Y";
+    return value;
   }
   yCheckboxesBox.classList.remove("invalid");
   yError.textContent = "";
-  return Number(value);
+  return value;
 }
 
 function validateR() {
-  var value = parseNumber(rInput.value);
-  var allowed = [1, 1.5, 2, 2.5, 3];
-  if (value === null || allowed.indexOf(value) === -1) {
+  var value = rInput.value;
+  var allowed = ["1", "1.5", "2", "2.5", "3"];
+  if (allowed.indexOf(value) === -1) {
     rError.textContent = "Выберите допустимое значение R";
     return null;
   }
@@ -86,13 +89,11 @@ function validateAll(showEmptyErrors) {
   var x = validateX();
   var y = showEmptyErrors ? validateY() : selectedY();
   var r = validateR();
-  var xFilled = xInput.value.trim() !== "";
-  var yFilled = selectedY() !== null;
-  var ok = xFilled && yFilled && x !== null && r !== null;
-  submitBtn.disabled = !ok;
+  var ok = x !== null && y.length > 0 && r !== null;
+  submitBtn.disabled = requestPending || !ok;
   return {
     x: x,
-    y: y === null ? null : Number(y),
+    y: y,
     r: r,
     ok: ok,
   };
@@ -102,17 +103,11 @@ xInput.addEventListener("input", function () {
   validateAll(false);
 });
 
-for (var i = 0; i < yCheckboxes.length; i++) {
-  yCheckboxes[i].addEventListener("change", function (event) {
-    if (event.target.checked) {
-      for (var j = 0; j < yCheckboxes.length; j++) {
-        if (yCheckboxes[j] !== event.target) yCheckboxes[j].checked = false;
-      }
-    }
-    validateY();
-    validateAll(false);
+yCheckboxes.forEach(function (checkbox) {
+  checkbox.addEventListener("change", function () {
+    validateAll(true);
   });
-}
+});
 
 rInput.addEventListener("change", function () {
   validateAll(false);
@@ -125,7 +120,8 @@ function drawGraph() {
   var height = canvas.height;
   var centerX = width / 2;
   var centerY = height / 2;
-  var scale = (width / 2 - 30) / r;
+  // При любом R в Canvas помещаются все допустимые X и Y.
+  var scale = (Math.min(width, height) / 2 - 18) / 5;
 
   ctx.clearRect(0, 0, width, height);
   ctx.fillStyle = "#4a90d9";
@@ -193,13 +189,16 @@ function drawLabels(centerX, centerY, scale, r) {
 function drawHistoryPoints(centerX, centerY, scale, r) {
   for (var i = 0; i < historyEntries.length; i++) {
     var entry = historyEntries[i];
-    if (Math.abs(Number(entry.r) - r) > 1e-9) continue;
+    if (Number(String(entry.r).trim().replace(",", ".")) !== r) continue;
+    var x = Number(String(entry.x).trim().replace(",", "."));
+    var y = Number(String(entry.y).trim().replace(",", "."));
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
 
     ctx.fillStyle = entry.hit ? "#1a7a1a" : "#c0392b";
     ctx.beginPath();
     ctx.arc(
-      centerX + Number(entry.x) * scale,
-      centerY - Number(entry.y) * scale,
+      centerX + x * scale,
+      centerY - y * scale,
       4,
       0,
       Math.PI * 2,
@@ -267,6 +266,8 @@ function parseResponse(response) {
 }
 
 function loadHistory() {
+  requestPending = true;
+  validateAll(false);
   fetch(API_URL + "?history=1", {
     method: "GET",
     headers: { Accept: "application/json" },
@@ -279,20 +280,27 @@ function loadHistory() {
     })
     .catch(function (error) {
       setStatus("Не удалось загрузить историю: " + error.message, true);
+    })
+    .finally(function () {
+      requestPending = false;
+      validateAll(false);
     });
 }
 
 submitBtn.addEventListener("click", function () {
   var values = validateAll(true);
-  if (!values.ok) return;
+  if (requestPending || !values.ok) return;
 
+  requestPending = true;
   submitBtn.disabled = true;
   setStatus("Отправка запроса...", false);
 
   var params = new URLSearchParams({
-    x: String(values.x),
-    y: String(values.y),
-    r: String(values.r),
+    x: values.x,
+    r: values.r,
+  });
+  values.y.forEach(function (y) {
+    params.append("y", y);
   });
 
   fetch(API_URL + "?" + params.toString(), {
@@ -308,7 +316,8 @@ submitBtn.addEventListener("click", function () {
     .catch(function (error) {
       setStatus(error.message, true);
     })
-    .then(function () {
+    .finally(function () {
+      requestPending = false;
       validateAll(false);
     });
 });
